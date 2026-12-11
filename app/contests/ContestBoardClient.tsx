@@ -17,6 +17,7 @@ import Footer from '@/components/Footer';
 import Link from 'next/link';
 import { useAuthStore } from '@/store/authStore';
 import ContestHero from '@/components/contests/ContestHero';
+import ContestAI from '@/components/contests/ContestAI';
 import SundayReviewInline from '@/components/SundayReview/SundayReviewInline';
 
 const INITIAL_CONTEST_DATA: Contest[] = [];
@@ -508,6 +509,7 @@ export default function ContestBoardClient({ initialContests }: { initialContest
 
 
       <AuthModal isOpen={isAuthOpen} onClose={() => setIsAuthOpen(false)} />
+      <ContestAI contests={allContests} />
      
     </div>
   );
