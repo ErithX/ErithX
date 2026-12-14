@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { getLeetCodeMetrics } from '@/services/core/dataFilter';
 
 describe('LeetCode Data Pipeline & Metric Extraction', () => {
   // Snapshot matching live profile: https://leetcode.com/u/array_destroyer/
@@ -181,5 +182,83 @@ describe('LeetCode Data Pipeline & Metric Extraction', () => {
     expect(structuredOutput.top_topics_focus[0]).toBe('Array');
     expect(structuredOutput.recent_solved_problems[0]).toBe('Count and Say');
     expect(structuredOutput.status).not.toBe('No problems solved this week');
+  });
+
+  it('6. does not let same-week duplicate snapshots mask real prior-week delta', () => {
+    const fixedNow = new Date('2026-12-14T12:00:00Z');
+    const degradeSeverity: string[] = [];
+    const totalDegradeScore = { value: 0 };
+
+    const lcStats = {
+      overview: { totalSolved: 300, easy: 120, medium: 160, hard: 20, contestRating: 1350, ranking: 500000 },
+      calendar: {},
+      topTags: [{ tag: 'Array', count: 155 }],
+      recentSubmissions: [],
+      history: [
+        { date: new Date('2026-12-07T12:00:00Z'), cycleKey: '20261207', totalSolved: 290, hard: 18, activeDays: 4, contestRating: 1320 },
+        { date: new Date('2026-12-14T08:00:00Z'), cycleKey: '20261214', totalSolved: 300, hard: 20, activeDays: 5, contestRating: 1350 },
+        { date: new Date('2026-12-14T11:30:00Z'), cycleKey: '20261214', totalSolved: 300, hard: 20, activeDays: 5, contestRating: 1350 }
+      ]
+    };
+
+    const metrics = getLeetCodeMetrics(lcStats, degradeSeverity, totalDegradeScore, true, { now: fixedNow });
+
+    expect(metrics?.delta_solved_this_week).toBe(10);
+    expect(metrics?.rating_delta).toBe(30);
+    expect(degradeSeverity).not.toContain('0 LeetCode problems solved this week.');
+  });
+
+  it('7. falls back to submissionCalendar when recentSubmissions is empty and only 1 snapshot exists', () => {
+    const fixedNow = new Date('2026-12-14T12:00:00Z');
+    const twoDaysAgoSec = String(Math.floor(new Date('2026-12-12T00:00:00Z').getTime() / 1000));
+    const fourDaysAgoSec = String(Math.floor(new Date('2026-12-10T00:00:00Z').getTime() / 1000));
+    const degradeSeverity: string[] = [];
+    const totalDegradeScore = { value: 0 };
+
+    const lcStats = {
+      overview: { totalSolved: 215, easy: 28, medium: 174, hard: 13, contestRating: 0, ranking: 400000 },
+      calendar: {
+        [twoDaysAgoSec]: 3,
+        [fourDaysAgoSec]: 2,
+      },
+      topTags: [{ tag: 'Dynamic Programming', count: 40 }],
+      recentSubmissions: [],
+      history: [
+        { date: new Date('2026-12-14T12:00:00Z'), cycleKey: '20261214', totalSolved: 215, hard: 13, activeDays: 2, contestRating: 0 }
+      ]
+    };
+
+    const metrics = getLeetCodeMetrics(lcStats, degradeSeverity, totalDegradeScore, false, { now: fixedNow });
+
+    expect(metrics?.delta_solved_this_week).toBe(5);
+    expect(metrics?.active_days_this_week).toBe(2);
+    expect(metrics?.status).toBe('Active');
+  });
+
+  it('8. suppresses false "0 solved" penalty when live LeetCode fetch failed (stale data)', () => {
+    const fixedNow = new Date('2026-12-14T12:00:00Z');
+    const degradeSeverity: string[] = [];
+    const totalDegradeScore = { value: 0 };
+
+    const lcStats = {
+      overview: { totalSolved: 296, easy: 120, medium: 157, hard: 19, contestRating: 1326, ranking: 545195 },
+      calendar: {},
+      topTags: [],
+      recentSubmissions: [],
+      history: [
+        { date: new Date('2026-12-01T12:00:00Z'), cycleKey: '20261201', totalSolved: 296, hard: 19, activeDays: 0, contestRating: 1326 },
+        { date: new Date('2026-12-07T12:00:00Z'), cycleKey: '20261207', totalSolved: 296, hard: 19, activeDays: 0, contestRating: 1326 }
+      ]
+    };
+
+    const metrics = getLeetCodeMetrics(lcStats, degradeSeverity, totalDegradeScore, false, {
+      leetcodeFetchFailed: true,
+      now: fixedNow,
+    });
+
+    expect(metrics?.data_stale).toBe(true);
+    expect(metrics?.status).toContain('stale');
+    expect(degradeSeverity).not.toContain('0 LeetCode problems solved this week.');
+    expect(totalDegradeScore.value).toBe(0);
   });
 });

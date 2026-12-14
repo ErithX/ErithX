@@ -14,38 +14,120 @@ export interface UserFilterConfig {
   strictness?: string; // Tone of the review
   mentor_id?: string; // Optional mentor ID for progress tracking
   isBaselineReview?: boolean; // True for a user's first-ever review
+  leetcodeFetchFailed?: boolean; // True when live LeetCode API fetch failed in this run
 }
 
 // ----------------------------------------------------------------------
 // MODULAR PLATFORM CALCULATORS
 // ----------------------------------------------------------------------
 
-function getLeetCodeMetrics(lcStats: any, degradeSeverity: string[], totalDegradeScore: { value: number }, is_pro: boolean) {
+const MIN_PRIOR_SNAPSHOT_AGE_MS = 5 * 24 * 60 * 60 * 1000;
+
+function parseCalendarDate(key: string): Date | null {
+  const timestampSec = parseInt(key, 10);
+  const d = isNaN(timestampSec) ? new Date(key) : new Date(timestampSec * 1000);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+interface LeetCodeHistoryItem {
+  date?: Date | string;
+  cycleKey?: string;
+  totalSolved?: number;
+  easy?: number;
+  medium?: number;
+  hard?: number;
+  activeDays?: number;
+  contestRating?: number;
+}
+
+interface LeetCodeStatsDoc {
+  overview?: {
+    totalSolved?: number;
+    easy?: number;
+    medium?: number;
+    hard?: number;
+    contestRating?: number;
+    ranking?: number;
+    acceptanceRate?: number;
+  };
+  history?: LeetCodeHistoryItem[];
+  recentSubmissions?: Array<{ title?: string; timestamp?: Date | string }>;
+  calendar?: Record<string, number>;
+  topTags?: Array<{ tag?: string; count?: number }>;
+  lastUpdated?: Date | string;
+}
+
+export function getLeetCodeMetrics(
+  lcStats: LeetCodeStatsDoc | null | undefined,
+  degradeSeverity: string[],
+  totalDegradeScore: { value: number },
+  is_pro: boolean,
+  options: { leetcodeFetchFailed?: boolean; now?: Date } = {}
+) {
   if (!lcStats) return null;
 
+  const now = options.now ?? new Date();
   const history = lcStats.history || [];
   const latest = history[history.length - 1] || null;
-  const previous = history.length > 1 ? history[history.length - 2] : null;
+
+  // Pick the most recent snapshot from an earlier week (>= 5 days prior or different cycleKey)
+  // so same-week re-runs never produce a false 0 delta.
+  let previous: LeetCodeHistoryItem | null = null;
+  if (latest && history.length > 1) {
+    const latestTime = latest.date ? new Date(latest.date).getTime() : NaN;
+    for (let i = history.length - 2; i >= 0; i--) {
+      const candidate = history[i];
+      if (latest.cycleKey && candidate.cycleKey) {
+        if (candidate.cycleKey !== latest.cycleKey) {
+          previous = candidate;
+          break;
+        }
+        continue;
+      }
+      const candTime = candidate.date ? new Date(candidate.date).getTime() : NaN;
+      if (
+        Number.isFinite(latestTime) &&
+        Number.isFinite(candTime) &&
+        latestTime - candTime >= MIN_PRIOR_SNAPSHOT_AGE_MS
+      ) {
+        previous = candidate;
+        break;
+      }
+    }
+  }
 
   let deltaSolved = 0;
   let ratingDelta = 0;
 
   if (latest && previous) {
-    deltaSolved = (latest.totalSolved || 0) - (previous.totalSolved || 0);
+    deltaSolved = Math.max(0, (latest.totalSolved || 0) - (previous.totalSolved || 0));
     ratingDelta = (latest.contestRating || 0) - (previous.contestRating || 0);
   }
 
-  // Fallback: If delta is 0 or only 1 snapshot exists, inspect recentSubmissions within the past 7 days
-  const oneWeekAgo = new Date();
+  const oneWeekAgo = new Date(now);
   oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
 
   const recentSubmissions = lcStats.recentSubmissions || [];
-  const recentSubsThisWeek = recentSubmissions.filter((sub: any) => {
+  const recentSubsThisWeek = recentSubmissions.filter((sub) => {
     return sub.timestamp && new Date(sub.timestamp) > oneWeekAgo;
   });
 
-  if (deltaSolved === 0 && recentSubsThisWeek.length > 0) {
-    deltaSolved = recentSubsThisWeek.length;
+  // Fallback: inspect both recentSubmissions and submissionCalendar counts over the past 7 days
+  const calendar = lcStats.calendar || {};
+  let activeDays = 0;
+  let calendarSubsThisWeek = 0;
+  for (const [timestampStr, rawCount] of Object.entries(calendar)) {
+    const count = Number(rawCount) || 0;
+    if (count <= 0) continue;
+    const d = parseCalendarDate(timestampStr);
+    if (d && d > oneWeekAgo) {
+      activeDays++;
+      calendarSubsThisWeek += count;
+    }
+  }
+
+  if (deltaSolved === 0) {
+    deltaSolved = Math.max(recentSubsThisWeek.length, calendarSubsThisWeek);
   }
 
   const totalSolved = lcStats.overview?.totalSolved || 0;
@@ -56,22 +138,11 @@ function getLeetCodeMetrics(lcStats: any, degradeSeverity: string[], totalDegrad
   const easyCount = lcStats.overview?.easy || 0;
   const easyRatio = totalSolved > 0 ? ((easyCount / totalSolved) * 100).toFixed(1) : "0.0";
 
-  // Consistency & Streaks from Calendar (handles Unix epoch seconds as well as ISO dates)
-  const calendar = lcStats.calendar || {};
-  const activeDays = Object.keys(calendar).filter(timestampStr => {
-    const timestampSec = parseInt(timestampStr, 10);
-    if (isNaN(timestampSec)) {
-      const d = new Date(timestampStr);
-      return !isNaN(d.getTime()) && d > oneWeekAgo;
-    }
-    const d = new Date(timestampSec * 1000);
-    return d > oneWeekAgo;
-  }).length;
-  
-  const topTopics = (lcStats.topTags || []).slice(0, 5).map((t: any) => t.tag);
+  const topTopics = (lcStats.topTags || []).slice(0, 5).map((t) => t.tag);
+  const isDataStale = Boolean(options.leetcodeFetchFailed);
 
-  // Degradation rules
-  if (history.length > 1) {
+  // Degradation rules (never penalize when live LeetCode fetch failed)
+  if (!isDataStale && history.length > 1) {
     if (deltaSolved === 0) {
       degradeSeverity.push("0 LeetCode problems solved this week.");
       totalDegradeScore.value += 20;
@@ -111,9 +182,14 @@ function getLeetCodeMetrics(lcStats: any, degradeSeverity: string[], totalDegrad
     acceptance_rate: lcStats.overview?.acceptanceRate || 0,
     active_days_this_week: activeDays,
     top_topics_focus: topTopics,
-    recent_solved_problems: recentSubmissions.slice(0, 5).map((s: any) => s.title),
+    recent_solved_problems: recentSubmissions.slice(0, 5).map((s) => s.title),
     trend_3_weeks: trend_3_weeks,
-    status: deltaSolved > 5 ? (ratingDelta > 0 ? "Thriving" : "High Volume") : (deltaSolved > 0 ? "Active" : "No problems solved this week"),
+    data_stale: isDataStale,
+    status: isDataStale
+      ? "Data refresh unavailable (stale snapshot)"
+      : deltaSolved > 5
+        ? (ratingDelta > 0 ? "Thriving" : "High Volume")
+        : (deltaSolved > 0 ? "Active" : "No problems solved this week"),
     history: rawHistory
   };
 }
@@ -298,7 +374,13 @@ export async function generateAIContext(userConfig: UserFilterConfig) {
   const degradeSeverity: string[] = [];
 
   // Leetcode logic 
-  filteredJSON.leetcode = getLeetCodeMetrics(lcStats, degradeSeverity, totalDegradeScore, userConfig.is_pro);
+  filteredJSON.leetcode = getLeetCodeMetrics(
+    lcStats as LeetCodeStatsDoc | null,
+    degradeSeverity,
+    totalDegradeScore,
+    userConfig.is_pro,
+    { leetcodeFetchFailed: userConfig.leetcodeFetchFailed }
+  );
   
   // codeforces logic
   filteredJSON.codeforces = getCodeforcesMetrics(cfStats, degradeSeverity, totalDegradeScore);

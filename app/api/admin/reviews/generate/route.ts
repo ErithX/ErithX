@@ -7,10 +7,11 @@ import { generateAIContext } from '@/services/core/dataFilter';
 import { generateWeeklyReview } from '@/services/ai/reviewerRouter';
 import { getLatestUserReview, saveAIReview, getUserReviewCount } from '@/services/ai/reviewStorage';
 import { sendWeeklyReviewEmail } from '@/app/lib/email/emailService';
-import { 
-  LeetCodeStats, 
-  CodeforcesStats, 
-  GithubStats 
+import { calculateCycleKey } from '@/app/lib/algorithms/cycleAnchor';
+import { saveLeetCodeSnapshot } from '@/app/lib/leetcodeSnapshot';
+import {
+  CodeforcesStats,
+  GithubStats
 } from '@/models/PlatformStats';
 import { 
   fetchLeetCodeStats, 
@@ -47,76 +48,24 @@ export async function POST(req: NextRequest) {
 
     // 2. Fetch all platforms concurrently to get fresh live stats
     const fetchPromises: Promise<any>[] = [];
+    const cycleKey = calculateCycleKey();
+    let leetcodeFetchFailed = false;
 
     // 2a. LeetCode
     if (profile.platforms?.leetcode?.handle) {
+      const lcHandle = profile.platforms.leetcode.handle;
       fetchPromises.push(
-        fetchLeetCodeStats(profile.platforms.leetcode.handle).then(async (lcData) => {
+        fetchLeetCodeStats(lcHandle).then(async (lcData) => {
           if (lcData?.matchedUser) {
-            const overview = lcData.matchedUser.submitStats?.acSubmissionNum || [];
-            
-            // 1. Safely parse submissionCalendar string
-            let parsedCalendar: Record<string, number> = {};
-            try {
-              if (lcData.matchedUser.submissionCalendar) {
-                parsedCalendar = JSON.parse(lcData.matchedUser.submissionCalendar);
-              }
-            } catch (err) {
-              console.error('Failed to parse LeetCode submissionCalendar:', err);
-            }
-
-            // 2. Flatten and sort tagProblemCounts
-            const tagCounts = lcData.matchedUser.tagProblemCounts;
-            const allTags = [
-              ...(tagCounts?.fundamental || []),
-              ...(tagCounts?.intermediate || []),
-              ...(tagCounts?.advanced || [])
-            ];
-            
-            const topTags = allTags
-              .map((t: any) => ({
-                tag: t.tagName,
-                count: t.problemsSolved
-              }))
-              .sort((a, b) => b.count - a.count);
-
-            await LeetCodeStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  handle: profile.platforms.leetcode.handle,
-                  lastUpdated: new Date(),
-                  overview: {
-                    totalSolved: overview.find((s: any) => s.difficulty === 'All')?.count || 0,
-                    easy: overview.find((s: any) => s.difficulty === 'Easy')?.count || 0,
-                    medium: overview.find((s: any) => s.difficulty === 'Medium')?.count || 0,
-                    hard: overview.find((s: any) => s.difficulty === 'Hard')?.count || 0,
-                    contestRating: lcData.userContestRanking?.rating || 0,
-                    ranking: lcData.matchedUser.profile?.ranking || 0
-                  },
-                  calendar: parsedCalendar,
-                  topTags,
-                  recentSubmissions: (lcData.recentAcSubmissionList || []).map((s: any) => ({
-                    title: s.title,
-                    timestamp: new Date(parseInt(s.timestamp) * 1000)
-                  }))
-                },
-                $push: {
-                  history: {
-                    date: new Date(),
-                    totalSolved: overview.find((s: any) => s.difficulty === 'All')?.count || 0,
-                    easy: overview.find((s: any) => s.difficulty === 'Easy')?.count || 0,
-                    medium: overview.find((s: any) => s.difficulty === 'Medium')?.count || 0,
-                    hard: overview.find((s: any) => s.difficulty === 'Hard')?.count || 0,
-                    contestRating: lcData.userContestRanking?.rating || 0
-                  }
-                }
-              },
-              { upsert: true }
-            );
+            await saveLeetCodeSnapshot(userId, lcHandle, lcData, cycleKey);
+          } else {
+            leetcodeFetchFailed = true;
+            console.warn(`[Admin Generate] LeetCode fetch returned no matchedUser for ${userId} (${lcHandle})`);
           }
-        }).catch(err => console.error(`LeetCode fetch error for ${userId}:`, err))
+        }).catch(err => {
+          leetcodeFetchFailed = true;
+          console.error(`LeetCode fetch error for ${userId}:`, err);
+        })
       );
     }
 
@@ -256,7 +205,8 @@ export async function POST(req: NextRequest) {
       user_focus: mentorPrefs.focus,
       strictness: mentorPrefs.strictness,
       admin_note: finalAdminNote,
-      isBaselineReview: !previousReview
+      isBaselineReview: !previousReview,
+      leetcodeFetchFailed
     });
 
     // Determine if it's time for a Monthly Roadmap (First review, or every 4th review)

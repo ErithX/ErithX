@@ -22,8 +22,13 @@ const LeetCodeStatsSchema = new mongoose.Schema({
   }],
   history: [{
     date: { type: Date, default: Date.now },
-    totalSolved: Number,
-    contestRating: Number
+    cycleKey: { type: String, default: '' },
+    totalSolved: { type: Number, default: 0 },
+    easy: { type: Number, default: 0 },
+    medium: { type: Number, default: 0 },
+    hard: { type: Number, default: 0 },
+    activeDays: { type: Number, default: 0 },
+    contestRating: { type: Number, default: 0 }
   }],
   recentSubmissions: [{ 
     title: String, 
