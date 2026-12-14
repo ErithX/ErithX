@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@/app/lib/supabase/server';
 import connectToDatabase from '@/app/lib/mongodb';
-import { UserCoderProfile } from '@/models/UserCoderProfile';
+import {
+  UserCoderProfile,
+  type IUserCoderProfile,
+} from '@/models/UserCoderProfile';
+import {
+  mergeMissingPlatformsFromSupabase,
+  type SupportedCodingPlatform,
+} from '@/app/lib/coderProfileSync';
 
-export async function GET(req: NextRequest) {
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Internal server error';
+}
+
+export async function GET() {
   try {
     const supabase = await createClient();
     const { data: { user }, error: authError } = await supabase.auth.getUser();
@@ -14,60 +25,60 @@ export async function GET(req: NextRequest) {
 
     await connectToDatabase();
 
-    let profile = await UserCoderProfile.findOne({ userId: user.id }).lean() as any;
+    let profile = await UserCoderProfile.findOne({
+      userId: user.id,
+    }).lean<IUserCoderProfile | null>();
 
-    if (!profile) {
-      // Check if legacy handles exist in Supabase user_profiles
+    const hasMissingPlatform =
+      !profile ||
+      !profile.platforms?.leetcode?.handle ||
+      !profile.platforms?.codeforces?.handle ||
+      !profile.platforms?.github?.handle;
+
+    if (hasMissingPlatform) {
       const { data: spProfile } = await supabase
         .from('user_profiles')
         .select('leetcode_url, codeforces_url, github_username')
         .eq('id', user.id)
         .single();
 
-      const initialPlatforms: any = {};
+      const { updates, mergedPlatforms, changed } = mergeMissingPlatformsFromSupabase(
+        profile?.platforms,
+        spProfile
+      );
 
-      if (spProfile?.leetcode_url) {
-        initialPlatforms.leetcode = {
-          handle: spProfile.leetcode_url.split('/').filter(Boolean).pop() || '',
-          url: spProfile.leetcode_url,
-          verified: true,
-          lastVerifiedAt: new Date()
-        };
+      if (!profile) {
+        const created = await UserCoderProfile.create({
+          userId: user.id,
+          userEmail: user.email,
+          platforms: mergedPlatforms,
+        });
+        profile = created.toObject() as IUserCoderProfile;
+      } else if (changed) {
+        profile = await UserCoderProfile.findOneAndUpdate(
+          { userId: user.id },
+          {
+            $set: {
+              ...updates,
+              userEmail: profile.userEmail || user.email,
+              updatedAt: new Date(),
+            },
+          },
+          { returnDocument: 'after' }
+        ).lean<IUserCoderProfile | null>();
       }
-      if (spProfile?.codeforces_url) {
-        initialPlatforms.codeforces = {
-          handle: spProfile.codeforces_url.split('/').filter(Boolean).pop() || '',
-          url: spProfile.codeforces_url,
-          verified: true,
-          lastVerifiedAt: new Date()
-        };
-      }
-      if (spProfile?.github_username) {
-        initialPlatforms.github = {
-          handle: spProfile.github_username,
-          url: `https://github.com/${spProfile.github_username}`,
-          verified: true,
-          lastVerifiedAt: new Date()
-        };
-      }
-
-      profile = await UserCoderProfile.create({
-        userId: user.id,
-        userEmail: user.email,
-        platforms: initialPlatforms
-      });
     }
 
     return NextResponse.json({
       success: true,
-      platforms: profile.platforms || {},
-      otherUrls: profile.otherUrls || [],
-      lastSnapshotAt: profile.lastSnapshotAt
+      platforms: profile?.platforms || {},
+      otherUrls: profile?.otherUrls || [],
+      lastSnapshotAt: profile?.lastSnapshotAt
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error fetching linked coder profiles:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -89,7 +100,7 @@ export async function POST(req: NextRequest) {
 
     await connectToDatabase();
 
-    const updateData: any = {
+    const updateData: Record<string, unknown> = {
       userEmail: user.email,
       updatedAt: new Date()
     };
@@ -117,16 +128,24 @@ export async function POST(req: NextRequest) {
     );
 
     // Sync URLs to Supabase user_profiles as well
-    const supabaseUpdates: any = {};
-    if (platforms.leetcode?.url) supabaseUpdates.leetcode_url = platforms.leetcode.url;
-    if (platforms.codeforces?.url) supabaseUpdates.codeforces_url = platforms.codeforces.url;
-    if (platforms.github?.handle) supabaseUpdates.github_username = platforms.github.handle;
+    if (platforms) {
+      const supabaseUpdates: Record<string, string | null> = {};
+      if (platforms.leetcode !== undefined) {
+        supabaseUpdates.leetcode_url = platforms.leetcode?.url || null;
+      }
+      if (platforms.codeforces !== undefined) {
+        supabaseUpdates.codeforces_url = platforms.codeforces?.url || null;
+      }
+      if (platforms.github !== undefined) {
+        supabaseUpdates.github_username = platforms.github?.handle || null;
+      }
 
-    if (Object.keys(supabaseUpdates).length > 0) {
-      await supabase
-        .from('user_profiles')
-        .update(supabaseUpdates)
-        .eq('id', user.id);
+      if (Object.keys(supabaseUpdates).length > 0) {
+        await supabase
+          .from('user_profiles')
+          .update(supabaseUpdates)
+          .eq('id', user.id);
+      }
     }
 
     return NextResponse.json({
@@ -135,9 +154,9 @@ export async function POST(req: NextRequest) {
       otherUrls: updatedProfile.otherUrls
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error saving linked coder profiles:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: getErrorMessage(error) }, { status: 500 });
   }
 }
 
@@ -164,13 +183,23 @@ export async function DELETE(req: NextRequest) {
       { $unset: { [`platforms.${platform}`]: "" } }
     );
 
+    const supabaseColumnMap: Record<SupportedCodingPlatform, string> = {
+      leetcode: 'leetcode_url',
+      codeforces: 'codeforces_url',
+      github: 'github_username',
+    };
+    await supabase
+      .from('user_profiles')
+      .update({ [supabaseColumnMap[platform as SupportedCodingPlatform]]: null })
+      .eq('id', user.id);
+
     return NextResponse.json({
       success: true,
       message: `${platform} unlinked successfully.`
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error unlinking platform:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: getErrorMessage(error) }, { status: 500 });
   }
 }

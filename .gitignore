@@ -46,6 +46,7 @@ next-env.d.ts
 /api/contests/routes.js
 /user_profile_table.md
 /supabase_setup.sql
+returning_users_survey_links.csv
 
 # Secret service accounts & certificates
 *serviceaccount*.json
@@ -102,3 +103,6 @@ AI-slop-and-critical-bugs-audit.md
 # Test benchmark results & private test outputs
 tests/unit/platform/test-result-*.md
 test.excalidraw
+
+# Private local incident documentation
+DB_SYNC_INCIDENT_NOTES.md

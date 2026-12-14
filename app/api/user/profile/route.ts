@@ -3,6 +3,14 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/app/lib/supabase/server';
 import connectToDatabase from '@/app/lib/mongodb';
 import { User } from '@/models/User';
+import {
+  UserCoderProfile,
+  type IUserCoderProfile,
+} from '@/models/UserCoderProfile';
+import {
+  buildCoderPlatformEntry,
+  extractCoderHandle,
+} from '@/app/lib/coderProfileSync';
 
 // GET - Fetch user profile
 // WHY MERGED RESPONSE: Supabase user_profiles owns all UI-facing fields (bio, socials,
@@ -37,7 +45,9 @@ export async function GET() {
     let mentorPrefs = null;
     try {
       await connectToDatabase();
-      const mongoUser = await User.findOne({ supabaseId: user.id }).lean() as any;
+      const mongoUser = await User.findOne({ supabaseId: user.id })
+        .select('mentorPrefs')
+        .lean<{ mentorPrefs?: unknown } | null>();
       mentorPrefs = mongoUser?.mentorPrefs || null;
     } catch (e) {
       console.warn('[PROFILE GET] Could not fetch mentorPrefs from MongoDB:', e);
@@ -77,7 +87,7 @@ export async function PATCH(request: Request) {
       linkedin_url: /^https?:\/\/(www\.)?linkedin\.com\/in\/[\w-]+\/?$/,
     };
 
-    const updates: any = {};
+    const updates: Record<string, string | boolean | null> = {};
 
     if (body.full_name !== undefined) updates.full_name = body.full_name;
     if (body.email_notifications !== undefined) updates.email_notifications = body.email_notifications;
@@ -130,6 +140,65 @@ export async function PATCH(request: Request) {
     // If nothing to update in Supabase (mentorPrefs-only save), return early
     if (Object.keys(updates).length === 0) {
       return NextResponse.json({ success: true });
+    }
+
+    // Dual-write coding platform URLs to MongoDB UserCoderProfile so the
+    // Admin Review Studio and weekly AI worker stay synchronized with Settings.
+    if (updates.leetcode_url !== undefined || updates.codeforces_url !== undefined) {
+      try {
+        await connectToDatabase();
+        const existingCoderProfile = await UserCoderProfile.findOne({
+          userId: user.id,
+        }).lean<IUserCoderProfile | null>();
+        const setOps: Record<string, unknown> = {
+          userEmail: user.email,
+          updatedAt: new Date(),
+        };
+        const unsetOps: Record<string, string> = {};
+
+        if (updates.leetcode_url !== undefined) {
+          const lcHandle = extractCoderHandle(
+            typeof updates.leetcode_url === 'string' ? updates.leetcode_url : null,
+            'leetcode'
+          );
+          if (lcHandle) {
+            setOps['platforms.leetcode'] = buildCoderPlatformEntry(
+              'leetcode',
+              lcHandle,
+              existingCoderProfile?.platforms?.leetcode
+            );
+          } else {
+            unsetOps['platforms.leetcode'] = '';
+          }
+        }
+
+        if (updates.codeforces_url !== undefined) {
+          const cfHandle = extractCoderHandle(
+            typeof updates.codeforces_url === 'string' ? updates.codeforces_url : null,
+            'codeforces'
+          );
+          if (cfHandle) {
+            setOps['platforms.codeforces'] = buildCoderPlatformEntry(
+              'codeforces',
+              cfHandle,
+              existingCoderProfile?.platforms?.codeforces
+            );
+          } else {
+            unsetOps['platforms.codeforces'] = '';
+          }
+        }
+
+        await UserCoderProfile.findOneAndUpdate(
+          { userId: user.id },
+          {
+            $set: setOps,
+            ...(Object.keys(unsetOps).length > 0 ? { $unset: unsetOps } : {}),
+          },
+          { upsert: true, setDefaultsOnInsert: true }
+        );
+      } catch (syncErr) {
+        console.error('[PROFILE PATCH] Failed to sync handles to UserCoderProfile:', syncErr);
+      }
     }
 
     const { data: updatedProfile, error: updateError } = await supabase
