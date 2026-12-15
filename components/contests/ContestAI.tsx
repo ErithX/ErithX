@@ -17,8 +17,10 @@ interface ContestAIProps {
   contests?: Contest[];
 }
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_JARVICE_API_URL || 'http://localhost:8000';
+const API_BASE = (
+  process.env.NEXT_PUBLIC_JARVICE_API_URL ||
+  (process.env.NODE_ENV === 'development' ? 'http://localhost:8000' : '')
+).replace(/\/+$/, '');
 const SESSION_STORAGE_KEY = 'contest_ai_session_id';
 
 type ViewerInput =
@@ -423,7 +425,7 @@ export default function ContestAI({ contests: _contests = [] }: ContestAIProps) 
       prevViewerKeyRef.current = viewerKey;
       streamAbortRef.current?.abort();
       const oldSessionId = sessionId || sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (oldSessionId) {
+      if (oldSessionId && API_BASE) {
         fetch(`${API_BASE}/api/sessions/${encodeURIComponent(oldSessionId)}`, {
           method: 'DELETE',
         }).catch(() => {});
@@ -442,7 +444,7 @@ export default function ContestAI({ contests: _contests = [] }: ContestAIProps) 
 
   // Pre-warm or restore session when chat opens
   useEffect(() => {
-    if (!isOpen || sessionId) return;
+    if (!isOpen || sessionId || !API_BASE) return;
 
     let cancelled = false;
     const storedId = sessionStorage.getItem(SESSION_STORAGE_KEY);
@@ -509,6 +511,10 @@ export default function ContestAI({ contests: _contests = [] }: ContestAIProps) 
   const sendMessage = async (text: string, isRetry = false) => {
     const trimmed = text.trim();
     if (!trimmed || isLoading || isQuotaExhausted) return;
+    if (!API_BASE) {
+      setErrorMsg('Contest AI service is not configured in this environment.');
+      return;
+    }
 
     const nowTime = new Date().toLocaleTimeString([], {
       hour: '2-digit',
@@ -694,7 +700,7 @@ export default function ContestAI({ contests: _contests = [] }: ContestAIProps) 
 
   const handleClearChat = () => {
     streamAbortRef.current?.abort();
-    if (sessionId) {
+    if (sessionId && API_BASE) {
       fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
       }).catch(() => {});

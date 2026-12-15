@@ -8,16 +8,7 @@ import { generateWeeklyReview } from '@/services/ai/reviewerRouter';
 import { getLatestUserReview, saveAIReview, getUserReviewCount } from '@/services/ai/reviewStorage';
 import { sendWeeklyReviewEmail } from '@/app/lib/email/emailService';
 import { calculateCycleKey } from '@/app/lib/algorithms/cycleAnchor';
-import { saveLeetCodeSnapshot } from '@/app/lib/leetcodeSnapshot';
-import {
-  CodeforcesStats,
-  GithubStats
-} from '@/models/PlatformStats';
-import { 
-  fetchLeetCodeStats, 
-  fetchCodeforcesStats, 
-  fetchGithubStats 
-} from '@/app/lib/platform-fetchers';
+import { syncUserPlatformSnapshots } from '@/services/platforms/syncPlatforms';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -46,143 +37,13 @@ export async function POST(req: NextRequest) {
 
     const mentorPrefs = userSettings?.mentorPrefs || {};
 
-    // 2. Fetch all platforms concurrently to get fresh live stats
-    const fetchPromises: Promise<any>[] = [];
+    // 2. Fetch and persist live stats via isolated platform modules
     const cycleKey = calculateCycleKey();
-    let leetcodeFetchFailed = false;
-
-    // 2a. LeetCode
-    if (profile.platforms?.leetcode?.handle) {
-      const lcHandle = profile.platforms.leetcode.handle;
-      fetchPromises.push(
-        fetchLeetCodeStats(lcHandle).then(async (lcData) => {
-          if (lcData?.matchedUser) {
-            await saveLeetCodeSnapshot(userId, lcHandle, lcData, cycleKey);
-          } else {
-            leetcodeFetchFailed = true;
-            console.warn(`[Admin Generate] LeetCode fetch returned no matchedUser for ${userId} (${lcHandle})`);
-          }
-        }).catch(err => {
-          leetcodeFetchFailed = true;
-          console.error(`LeetCode fetch error for ${userId}:`, err);
-        })
-      );
-    }
-
-    // 2b. GitHub
-    if (profile.platforms?.github?.handle) {
-      fetchPromises.push(
-        fetchGithubStats(profile.platforms.github.handle).then(async (ghData) => {
-          if (ghData && ghData.user) {
-            const repos = ghData.repos || [];
-            const totalStars = repos.reduce((acc: number, r: any) => acc + (r.stargazers_count || 0), 0);
-
-            // Compute top languages breakdown from repos
-            const langCounts: Record<string, number> = {};
-            repos.forEach((r: any) => {
-              if (r.language) {
-                langCounts[r.language] = (langCounts[r.language] || 0) + 1;
-              }
-            });
-            const totalLangs = Object.values(langCounts).reduce((a, b) => a + b, 0);
-            const topLanguages = Object.entries(langCounts)
-              .map(([lang, count]) => ({
-                language: lang,
-                percentage: Math.round((count / (totalLangs || 1)) * 100)
-              }))
-              .sort((a, b) => b.percentage - a.percentage);
-
-            const topRepos = repos.slice(0, 5).map((r: any) => ({
-              name: r.name,
-              stars: r.stargazers_count || 0,
-              language: r.language || '',
-              url: `https://github.com/${profile.platforms.github.handle}/${r.name}`,
-              description: r.description || ''
-            }));
-
-            // Format recent events cleanly with valid Date objects
-            const recentEvents = (ghData.recentEvents || []).map((e: any) => ({
-              type: e.type || 'PushEvent',
-              repoName: e.repoName || e.repo?.name || '',
-              createdAt: new Date(e.createdAt || e.created_at || Date.now())
-            })).slice(0, 20);
-
-            const totalContributions = ghData.graphqlStats?.totalContributionsLastYear || ghData.recentEvents?.length || 0;
-
-            await GithubStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  username: profile.platforms.github.handle,
-                  lastUpdated: new Date(),
-                  overview: {
-                    publicRepos: ghData.user.public_repos || 0,
-                    followers: ghData.user.followers || 0,
-                    totalStars,
-                    totalContributionsLastYear: totalContributions
-                  },
-                  topLanguages,
-                  topRepos,
-                  recentEvents
-                },
-                $push: {
-                  history: {
-                    date: new Date(),
-                    publicRepos: ghData.user.public_repos || 0,
-                    followers: ghData.user.followers || 0,
-                    totalContributions
-                  }
-                }
-              },
-              { upsert: true }
-            );
-          }
-        }).catch(err => console.error(`GitHub fetch error for ${userId}:`, err))
-      );
-    }
-
-    // 2c. Codeforces
-    if (profile.platforms?.codeforces?.handle) {
-      fetchPromises.push(
-        fetchCodeforcesStats(profile.platforms.codeforces.handle).then(async (cfData) => {
-          if (cfData && cfData.info) {
-            const userStats = cfData.info;
-            await CodeforcesStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  handle: profile.platforms.codeforces.handle,
-                  lastUpdated: new Date(),
-                  overview: {
-                    rating: userStats.rating || 0,
-                    maxRating: userStats.maxRating || 0,
-                    rank: userStats.rank || 'unrated'
-                  },
-                  recentSubmissions: (cfData.recentSubmissions || []).map((s: any) => ({
-                    title: s.problem?.name || '',
-                    difficulty: s.problem?.rating ? String(s.problem.rating) : '',
-                    status: s.verdict || '',
-                    contestId: s.contestId || 0,
-                    timestamp: new Date((s.creationTimeSeconds || 0) * 1000)
-                  }))
-                },
-                $push: {
-                  history: {
-                    date: new Date(),
-                    rating: userStats.rating || 0
-                  }
-                }
-              },
-              { upsert: true }
-            );
-          }
-        }).catch(err => console.error(`Codeforces fetch error for ${userId}:`, err))
-      );
-    }
-
-    await Promise.allSettled(fetchPromises);
+    const { leetcodeFetchFailed } = await syncUserPlatformSnapshots(userId, profile.platforms, {
+      cycleKey,
+      includeCodeChef: false,
+      logPrefix: '[Admin Generate]',
+    });
 
     // 3. AI Generation Phase
     const previousReview = await getLatestUserReview(userId);
@@ -266,8 +127,9 @@ export async function POST(req: NextRequest) {
       statsSnapshot: filteredPayload,
       emailStatus
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Internal error';
     console.error('Error generating review manually:', err);
-    return NextResponse.json({ error: err.message || 'Internal error' }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

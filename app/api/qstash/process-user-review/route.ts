@@ -7,21 +7,10 @@ import { SystemLog } from '@/models/SystemLog';
 import AIReview from '@/models/AIReview';
 import { generateAIContext } from '@/services/core/dataFilter';
 import { generateWeeklyReview } from '@/services/ai/reviewerRouter';
-import { getLatestUserReview, saveAIReview, markReviewEmailSent } from '@/services/ai/reviewStorage';
+import { getLatestUserReview, saveAIReview } from '@/services/ai/reviewStorage';
 import { sendWeeklyReviewEmail } from '@/app/lib/email/emailService';
 import { calculateCycleKey } from '@/app/lib/algorithms/cycleAnchor';
-import { saveLeetCodeSnapshot } from '@/app/lib/leetcodeSnapshot';
-import {
-  CodeforcesStats,
-  GithubStats,
-  CodeChefStats
-} from '@/models/PlatformStats';
-import { 
-  fetchLeetCodeStats, 
-  fetchCodeforcesStats, 
-  fetchGithubStats,
-  fetchCodeChefStats
-} from '@/app/lib/platform-fetchers';
+import { syncUserPlatformSnapshots } from '@/services/platforms/syncPlatforms';
 
 export const maxDuration = 60; // 60s max execution time per user for serverless
 export const dynamic = 'force-dynamic';
@@ -110,160 +99,12 @@ export async function processUserReviewHandler(request: Request) {
 
     const mentorPrefs = userSettings?.mentorPrefs || {};
     
-    // 2. Fetch all platforms concurrently
-    const fetchPromises: Promise<any>[] = [];
-    let leetcodeFetchFailed = false;
-
-    // 2a. LeetCode
-    if (profile.platforms?.leetcode?.handle) {
-      const lcHandle = profile.platforms.leetcode.handle;
-      fetchPromises.push(
-        fetchLeetCodeStats(lcHandle).then(async (lcData) => {
-          if (lcData?.matchedUser) {
-            await saveLeetCodeSnapshot(userId, lcHandle, lcData, cycleKey);
-          } else {
-            leetcodeFetchFailed = true;
-            console.warn(`[Worker] LeetCode fetch returned no matchedUser for ${userId} (${lcHandle})`);
-          }
-        }).catch(err => {
-          leetcodeFetchFailed = true;
-          console.error(`LeetCode fetch error for ${userId}:`, err);
-        })
-      );
-    }
-
-    // 2b. GitHub
-    if (profile.platforms?.github?.handle) {
-      fetchPromises.push(
-        fetchGithubStats(profile.platforms.github.handle).then(async (ghData) => {
-          if (ghData && ghData.user) {
-            const repos = ghData.repos || [];
-            const totalStars = repos.reduce((acc: number, r: any) => acc + (r.stargazers_count || 0), 0);
-
-            // Compute top languages breakdown from repos
-            const langCounts: Record<string, number> = {};
-            repos.forEach((r: any) => {
-              if (r.language) {
-                langCounts[r.language] = (langCounts[r.language] || 0) + 1;
-              }
-            });
-            const totalLangs = Object.values(langCounts).reduce((a, b) => a + b, 0);
-            const topLanguages = Object.entries(langCounts)
-              .map(([lang, count]) => ({
-                language: lang,
-                percentage: Math.round((count / (totalLangs || 1)) * 100)
-              }))
-              .sort((a, b) => b.percentage - a.percentage);
-
-            const topRepos = repos.slice(0, 5).map((r: any) => ({
-              name: r.name,
-              stars: r.stargazers_count || 0,
-              language: r.language || '',
-              url: `https://github.com/${profile.platforms.github.handle}/${r.name}`,
-              description: r.description || ''
-            }));
-
-            // Format recent events cleanly with valid Date objects
-            const recentEvents = (ghData.recentEvents || []).map((e: any) => ({
-              type: e.type || 'PushEvent',
-              repoName: e.repoName || e.repo?.name || '',
-              createdAt: new Date(e.createdAt || e.created_at || Date.now())
-            })).slice(0, 20);
-
-            const totalContributions = ghData.graphqlStats?.totalContributionsLastYear || ghData.recentEvents?.length || 0;
-
-            await GithubStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  username: profile.platforms.github.handle,
-                  lastUpdated: new Date(),
-                  overview: {
-                    publicRepos: ghData.user.public_repos || 0,
-                    followers: ghData.user.followers || 0,
-                    totalStars,
-                    totalContributionsLastYear: totalContributions
-                  },
-                  topLanguages,
-                  topRepos,
-                  recentEvents
-                },
-                $push: {
-                  history: {
-                    date: new Date(),
-                    publicRepos: ghData.user.public_repos || 0,
-                    followers: ghData.user.followers || 0,
-                    totalContributions
-                  }
-                }
-              },
-              { upsert: true }
-            );
-          }
-        }).catch(err => console.error(`GitHub fetch error for ${userId}:`, err))
-      );
-    }
-
-    // 2c. Codeforces
-    if (profile.platforms?.codeforces?.handle) {
-      fetchPromises.push(
-        fetchCodeforcesStats(profile.platforms.codeforces.handle).then(async (cfData) => {
-          if (cfData && cfData.info) {
-            const userStats = cfData.info;
-            await CodeforcesStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  handle: profile.platforms.codeforces.handle,
-                  lastUpdated: new Date(),
-                  rating: userStats.rating || 0,
-                  maxRating: userStats.maxRating || 0,
-                  rank: userStats.rank || 'unrated',
-                  maxRank: userStats.maxRank || 'unrated',
-                  contribution: userStats.contribution || 0,
-                  recentSubmissions: (cfData.recentSubmissions || []).map((s: any) => ({
-                    title: s.problem?.name || '',
-                    difficulty: s.problem?.rating ? String(s.problem.rating) : '',
-                    status: s.verdict || '',
-                    contestId: s.contestId || 0,
-                    timestamp: new Date((s.creationTimeSeconds || 0) * 1000)
-                  }))
-                }
-              },
-              { upsert: true }
-            );
-          }
-        }).catch(err => console.error(`Codeforces fetch error for ${userId}:`, err))
-      );
-    }
-
-    // 2d. CodeChef
-    if (profile.platforms?.codechef?.handle) {
-      fetchPromises.push(
-        fetchCodeChefStats(profile.platforms.codechef.handle).then(async (ccData) => {
-          if (ccData) {
-            await CodeChefStats.findOneAndUpdate(
-              { userId },
-              {
-                $set: {
-                  userId,
-                  handle: profile.platforms.codechef.handle,
-                  lastUpdated: new Date(),
-                  rating: ccData.rating || 0,
-                  stars: ccData.stars || '1★'
-                }
-              },
-              { upsert: true }
-            );
-          }
-        }).catch(err => console.error(`CodeChef fetch error for ${userId}:`, err))
-      );
-    }
-    
-    // Wait for all data fetching to complete (Takes ~3-5 seconds parallel instead of ~15s sequentially)
-    await Promise.allSettled(fetchPromises);
+    // 2. Fetch and persist live stats concurrently via isolated platform modules
+    const { leetcodeFetchFailed } = await syncUserPlatformSnapshots(userId, profile.platforms, {
+      cycleKey,
+      includeCodeChef: true,
+      logPrefix: '[Worker]',
+    });
 
     // 3. AI Generation Phase
     
@@ -311,9 +152,13 @@ export async function processUserReviewHandler(request: Request) {
         statsSnapshot: filteredPayload,
         adminNote: finalAdminNote
       });
-    } catch (saveErr: any) {
+    } catch (saveErr: unknown) {
+      const mongoCode =
+        typeof saveErr === 'object' && saveErr !== null && 'code' in saveErr
+          ? (saveErr as { code?: number }).code
+          : undefined;
       // If MongoDB returns duplicate key error (code 11000), another worker just created it
-      if (saveErr.code === 11000) {
+      if (mongoCode === 11000) {
         console.warn(`[Worker] Duplicate key (11000) caught for user ${userId} in cycle ${cycleKey}. Recovering saved review.`);
         savedReview = await AIReview.findOne({ user_id: userId, cycle_key: cycleKey });
       } else {
@@ -363,18 +208,19 @@ export async function processUserReviewHandler(request: Request) {
       message: `Processed ${userId} successfully.`,
       email_status: emailStatus 
     });
-  } catch (err: any) {
-    console.error(`Error processing QStash webhook:`, err.message);
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Internal error';
+    console.error(`Error processing QStash webhook:`, message);
     
     await SystemLog.create({
       level: 'error',
       source: 'qstash-worker-reviews',
       message: `Failed to process user review in worker`,
-      meta: { error: err.message }
+      meta: { error: message }
     });
 
     // We return a 500 so QStash knows the job failed and schedules a retry
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 
