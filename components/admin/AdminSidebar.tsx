@@ -13,11 +13,12 @@ import {
   Activity,
   Zap,
   Bug,
-  Settings2
+  Settings2,
+  MessageSquare
 } from 'lucide-react';
 
 interface AdminSidebarProps {
-  activeTab?: 'reviews' | 'users' | 'review' | 'resources' | 'bugs' | 'preferences';
+  activeTab?: 'reviews' | 'users' | 'review' | 'resources' | 'bugs' | 'preferences' | 'contest-ai';
 }
 
 export default function AdminSidebar({ activeTab }: AdminSidebarProps) {
@@ -47,6 +48,14 @@ export default function AdminSidebar({ activeTab }: AdminSidebarProps) {
       icon: Activity,
       badge: 'Live',
       badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/20'
+    },
+    {
+      id: 'contest-ai',
+      name: 'Contest AI Logs',
+      href: '/dashboard/admin/contest-ai',
+      icon: MessageSquare,
+      badge: 'AI',
+      badgeColor: 'bg-violet-500/10 text-violet-400 border-violet-500/20'
     },
     {
       id: 'review',

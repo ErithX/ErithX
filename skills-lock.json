@@ -1,0 +1,75 @@
+{
+  "skills": {
+    "asset-check": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "f638d4be972fde6c50fca827f50dd1891116d5028b6443f95a05ad4a08b637df",
+      "skillPath": "skills/asset-check/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "design-tokens": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "9a100e88e1e3a687ad15f045a0a75c6db2505e4a3ae1e378146bb5f932972b05",
+      "skillPath": "skills/design-tokens/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "icons8": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "ddb1381110104a630e567313e3e280a436e0de8c49f683e1376d97cae25bddbd",
+      "skillPath": "skills/icons8/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "icons8-design": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "3db45cecbc232d75fb6b4e7af909cb9d3eb852cf2fcf9c0517419107c81741ca",
+      "skillPath": "skills/icons8-design/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "illustration-animator": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "f79c395da051f14f9998d0b84509b6d93814c7ad8eff9c3b3afed83cec52ca9c",
+      "skillPath": "skills/illustration-animator/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "motion": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "f5a70dc6bd10c0b026093f2e0aaf6799cfbf323e453e05e76873e8555f4e310b",
+      "skillPath": "skills/motion/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "ouch": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "2b45c0f6a4e09cf7abf2b01a74fa1b07f9cbb8282dd5c341ac17f456b9d85574",
+      "skillPath": "skills/ouch/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "ui-polish": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "8d7b55a439b2361dc039ddc593c7c8e59601d213d179cc8df7383f11b07e9c6a",
+      "skillPath": "skills/ui-polish/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "ux-check": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "b7cb55d89ab0c8aae401ffe234e1f193752ceacb20f5b6646bf52f6bd2c8b085",
+      "skillPath": "skills/ux-check/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    },
+    "ux-writing": {
+      "commit": "ccae83bd8cb626dedc5fb29d70d6a1787a58749e",
+      "computedHash": "f040ff5f3f521b10117be52c103832096f19b5af0e47f90c5947105389f908b0",
+      "skillPath": "skills/ux-writing/SKILL.md",
+      "source": "icons8/agent-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
